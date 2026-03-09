@@ -442,6 +442,9 @@
       .nav-btn svg { width: 14px; height: 14px; }
     }
 
+    /* Hide nav zones when zoomed */
+    body.zoomed .nav-zone { pointer-events: none !important; opacity: 0 !important; }
+
     @media (hover: none) {
       .nav-zone { opacity: 0.6; background: none; }
       .nav-zone .nav-btn { background: rgba(0,0,0,0.4); }
@@ -791,8 +794,15 @@
     }, { passive: true });
 
     /* ─── Button events ─── */
-    document.getElementById('nav-prev').addEventListener('click', prevPage);
-    document.getElementById('nav-next').addEventListener('click', nextPage);
+    // Nav zones: block when zoomed or pinch just ended
+    document.getElementById('nav-prev').addEventListener('click', (e) => {
+      if (zoomActive || pinchJustEnded) { e.stopPropagation(); return; }
+      prevPage();
+    });
+    document.getElementById('nav-next').addEventListener('click', (e) => {
+      if (zoomActive || pinchJustEnded) { e.stopPropagation(); return; }
+      nextPage();
+    });
     document.getElementById('btn-prev').addEventListener('click', prevPage);
     document.getElementById('btn-next').addEventListener('click', nextPage);
     document.getElementById('btn-first').addEventListener('click', firstPage);
@@ -888,6 +898,7 @@
         zoomLayer.classList.remove('active');
         zoomLayer.innerHTML = '';
         stage.style.touchAction = 'pan-x pan-y';
+        document.body.classList.remove('zoomed');
         showBadge();
       }
 
@@ -895,6 +906,7 @@
         if (!zoomLayer.classList.contains('active')) {
           zoomLayer.classList.add('active');
           zoomActive = true;
+          document.body.classList.add('zoomed');
           const img = document.createElement('img');
           img.src = pageSrc(current);
           img.draggable = false;
@@ -981,7 +993,7 @@
           isPinching = false;
           // Block swipe for a moment after pinch ends
           pinchJustEnded = true;
-          setTimeout(() => { pinchJustEnded = false; }, 400);
+          setTimeout(() => { pinchJustEnded = false; }, 600);
 
           // If back to 1x after pinch, reset
           if (scale <= 1.05) {
@@ -1003,10 +1015,14 @@
       // Double-tap to zoom
       let lastTap = 0;
       stage.addEventListener('touchend', (e) => {
-        if (isPinching || e.changedTouches.length !== 1) return;
+        // Skip if pinching or pinch just ended (prevents false double-tap)
+        if (isPinching || pinchJustEnded || e.changedTouches.length !== 1) return;
+        // Only count if all fingers are up (single finger tap)
+        if (e.touches.length !== 0) return;
         const now = Date.now();
         if (now - lastTap < 300) {
           e.preventDefault();
+          lastTap = 0; // reset so triple-tap doesn't re-trigger
           if (scale > 1.05) {
             resetZoom();
           } else {
@@ -1021,8 +1037,9 @@
             applyTransform();
             showBadge();
           }
+        } else {
+          lastTap = now;
         }
-        lastTap = now;
       }, { passive: false });
 
       // Reset zoom on page change
