@@ -1,0 +1,10 @@
+{
+  "name": "weiden-catalog-cn",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WEIDEN Catalog - Chinese Edition Flipbook",
+  "scripts": {
+    "dev": "npx serve public",
+    "build": "echo 'Static site - no build needed'"
+  }
+}
