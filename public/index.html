@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>WAYDN - Product Catalog</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -213,7 +213,38 @@
       overflow: hidden;
       border-radius: 4px;
       box-shadow: 0 20px 80px rgba(0,0,0,0.6);
+      touch-action: pan-x pan-y;
     }
+
+    /* Pinch zoom layer */
+    #zoom-layer {
+      position: absolute; inset: 0;
+      transform-origin: 0 0;
+      z-index: 3;
+      touch-action: none;
+      pointer-events: none;
+    }
+    #zoom-layer.active {
+      pointer-events: auto;
+    }
+    #zoom-layer img {
+      width: 100%; height: 100%;
+      object-fit: contain; display: block;
+    }
+
+    /* Zoom indicator */
+    .zoom-badge {
+      position: absolute; top: 12px; right: 12px;
+      background: rgba(0,0,0,0.7);
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 20px; padding: 4px 12px;
+      font-size: 0.7rem; color: var(--text-mid);
+      opacity: 0; transition: opacity 0.3s;
+      z-index: 15; pointer-events: none;
+      letter-spacing: 0.05em;
+    }
+    .zoom-badge.visible { opacity: 1; }
 
     .page-slide {
       position: absolute; inset: 0;
@@ -458,7 +489,9 @@
         <div class="page-slide prev" id="slide-prev"></div>
         <div class="page-slide current" id="slide-current"></div>
         <div class="page-slide next" id="slide-next"></div>
+        <div id="zoom-layer"></div>
       </div>
+      <div class="zoom-badge" id="zoom-badge">100%</div>
 
       <div class="nav-zone left" id="nav-prev">
         <div class="nav-btn">
@@ -607,7 +640,7 @@
     }
 
     /* ─── Navigation ─── */
-    function goTo(pageIdx, direction) {
+    let goTo = function(pageIdx, direction) {
       if (pageIdx < 0 || pageIdx >= TOTAL || pageIdx === current || isAnimating) return;
       isAnimating = true;
 
@@ -646,7 +679,7 @@
         renderSlides();
         isAnimating = false;
       }, 520);
-    }
+    };
 
     function nextPage() { goTo(current + 1, 'next'); }
     function prevPage() { goTo(current - 1, 'prev'); }
@@ -768,24 +801,181 @@
     document.getElementById('btn-fullscreen').addEventListener('click', toggleFullscreen);
 
     /* ─── Landscape mode ─── */
-    function toggleLandscape() {
+    async function toggleLandscape() {
       isLandscape = !isLandscape;
       document.getElementById('btn-landscape').classList.toggle('active', isLandscape);
 
-      if (isLandscape && screen.orientation?.lock) {
-        screen.orientation.lock('landscape').catch(() => {});
-      } else if (!isLandscape && screen.orientation?.unlock) {
-        screen.orientation.unlock();
+      if (isLandscape) {
+        // Must enter fullscreen first, then lock orientation
+        try {
+          if (!document.fullscreenElement) {
+            await document.documentElement.requestFullscreen();
+          }
+          // orientation.lock only works in fullscreen
+          if (screen.orientation?.lock) {
+            await screen.orientation.lock('landscape').catch(() => {});
+          }
+        } catch (e) {}
+      } else {
+        // Unlock orientation, then exit fullscreen
+        try {
+          if (screen.orientation?.unlock) {
+            screen.orientation.unlock();
+          }
+          if (document.fullscreenElement) {
+            await document.exitFullscreen();
+          }
+        } catch (e) {}
       }
 
-      // For desktop: just toggle fullscreen which gives more horizontal space
-      if (isLandscape && !document.fullscreenElement) {
-        document.documentElement.requestFullscreen().catch(() => {});
-      }
-
-      setTimeout(resize, 100);
+      setTimeout(resize, 150);
     }
     document.getElementById('btn-landscape').addEventListener('click', toggleLandscape);
+
+    // Sync landscape state when user exits fullscreen manually
+    document.addEventListener('fullscreenchange', () => {
+      if (!document.fullscreenElement && isLandscape) {
+        isLandscape = false;
+        document.getElementById('btn-landscape').classList.remove('active');
+        if (screen.orientation?.unlock) screen.orientation.unlock();
+        setTimeout(resize, 100);
+      }
+    });
+
+    /* ─── Pinch Zoom ─── */
+    (function setupPinchZoom() {
+      const stage = document.getElementById('page-stage');
+      const zoomLayer = document.getElementById('zoom-layer');
+      const badge = document.getElementById('zoom-badge');
+
+      let scale = 1, lastScale = 1;
+      let posX = 0, posY = 0;
+      let startDist = 0, startScale = 1;
+      let isPinching = false;
+      let panStartX = 0, panStartY = 0, panLastX = 0, panLastY = 0;
+      let badgeTimer = null;
+
+      function showBadge() {
+        badge.textContent = Math.round(scale * 100) + '%';
+        badge.classList.add('visible');
+        clearTimeout(badgeTimer);
+        badgeTimer = setTimeout(() => badge.classList.remove('visible'), 1200);
+      }
+
+      function applyTransform() {
+        zoomLayer.style.transform =
+          `translate(${posX}px, ${posY}px) scale(${scale})`;
+      }
+
+      function resetZoom() {
+        scale = 1; lastScale = 1; posX = 0; posY = 0;
+        zoomLayer.style.transform = '';
+        zoomLayer.classList.remove('active');
+        zoomLayer.innerHTML = '';
+        stage.style.touchAction = 'pan-x pan-y';
+        showBadge();
+      }
+
+      function activateZoom() {
+        if (!zoomLayer.classList.contains('active')) {
+          zoomLayer.classList.add('active');
+          const img = document.createElement('img');
+          img.src = pageSrc(current);
+          img.draggable = false;
+          zoomLayer.innerHTML = '';
+          zoomLayer.appendChild(img);
+          stage.style.touchAction = 'none';
+        }
+      }
+
+      function getDist(t) {
+        const dx = t[0].clientX - t[1].clientX;
+        const dy = t[0].clientY - t[1].clientY;
+        return Math.sqrt(dx * dx + dy * dy);
+      }
+
+      function clampPos() {
+        if (scale <= 1) { posX = 0; posY = 0; return; }
+        const rect = stage.getBoundingClientRect();
+        const maxX = rect.width * (scale - 1) / 2;
+        const maxY = rect.height * (scale - 1) / 2;
+        posX = Math.max(-maxX, Math.min(maxX, posX));
+        posY = Math.max(-maxY, Math.min(maxY, posY));
+      }
+
+      stage.addEventListener('touchstart', (e) => {
+        if (e.touches.length === 2) {
+          e.preventDefault();
+          isPinching = true;
+          startDist = getDist(e.touches);
+          startScale = scale;
+          activateZoom();
+        } else if (e.touches.length === 1 && scale > 1) {
+          e.preventDefault();
+          panStartX = e.touches[0].clientX - posX;
+          panStartY = e.touches[0].clientY - posY;
+        }
+      }, { passive: false });
+
+      stage.addEventListener('touchmove', (e) => {
+        if (e.touches.length === 2 && isPinching) {
+          e.preventDefault();
+          const dist = getDist(e.touches);
+          scale = Math.max(1, Math.min(5, startScale * (dist / startDist)));
+          clampPos();
+          applyTransform();
+          showBadge();
+        } else if (e.touches.length === 1 && scale > 1) {
+          e.preventDefault();
+          posX = e.touches[0].clientX - panStartX;
+          posY = e.touches[0].clientY - panStartY;
+          clampPos();
+          applyTransform();
+        }
+      }, { passive: false });
+
+      stage.addEventListener('touchend', (e) => {
+        if (e.touches.length < 2) {
+          isPinching = false;
+          lastScale = scale;
+        }
+        if (e.touches.length === 0 && scale <= 1.05) {
+          resetZoom();
+        }
+      }, { passive: true });
+
+      // Double-tap to zoom
+      let lastTap = 0;
+      stage.addEventListener('touchend', (e) => {
+        if (e.changedTouches.length !== 1) return;
+        const now = Date.now();
+        if (now - lastTap < 300) {
+          e.preventDefault();
+          if (scale > 1.05) {
+            resetZoom();
+          } else {
+            scale = 2.5;
+            const rect = stage.getBoundingClientRect();
+            const tx = e.changedTouches[0].clientX - rect.left;
+            const ty = e.changedTouches[0].clientY - rect.top;
+            posX = (rect.width / 2 - tx) * (scale - 1);
+            posY = (rect.height / 2 - ty) * (scale - 1);
+            activateZoom();
+            clampPos();
+            applyTransform();
+            showBadge();
+          }
+        }
+        lastTap = now;
+      }, { passive: false });
+
+      // Reset zoom on page change
+      const origGoTo = goTo;
+      goTo = function(pageIdx, dir) {
+        if (scale > 1) resetZoom();
+        origGoTo(pageIdx, dir);
+      };
+    })();
 
     /* ─── Resize ─── */
     window.addEventListener('resize', resize);
