@@ -219,7 +219,7 @@
     /* Pinch zoom layer */
     #zoom-layer {
       position: absolute; inset: 0;
-      transform-origin: 0 0;
+      transform-origin: center center;
       z-index: 3;
       touch-action: none;
       pointer-events: none;
@@ -769,15 +769,23 @@
 
     /* ─── Touch swipe ─── */
     let touchX = 0, touchY = 0;
+    let zoomActive = false; // shared flag with pinch zoom
+    let pinchJustEnded = false; // prevent swipe right after pinch
+
     document.getElementById('viewer').addEventListener('touchstart', (e) => {
-      touchX = e.touches[0].clientX;
-      touchY = e.touches[0].clientY;
+      if (e.touches.length === 1) {
+        touchX = e.touches[0].clientX;
+        touchY = e.touches[0].clientY;
+      }
     }, { passive: true });
 
     document.getElementById('viewer').addEventListener('touchend', (e) => {
+      // Don't swipe if zoomed in or pinch just ended
+      if (zoomActive || pinchJustEnded) return;
+      if (e.changedTouches.length !== 1) return;
       const dx = e.changedTouches[0].clientX - touchX;
       const dy = e.changedTouches[0].clientY - touchY;
-      if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 40) {
+      if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 50) {
         if (dx < 0) nextPage(); else prevPage();
       }
     }, { passive: true });
@@ -848,12 +856,18 @@
       const zoomLayer = document.getElementById('zoom-layer');
       const badge = document.getElementById('zoom-badge');
 
-      let scale = 1, lastScale = 1;
+      let scale = 1;
       let posX = 0, posY = 0;
-      let startDist = 0, startScale = 1;
       let isPinching = false;
-      let panStartX = 0, panStartY = 0, panLastX = 0, panLastY = 0;
       let badgeTimer = null;
+
+      // Pinch state
+      let startDist = 0, startScale = 1;
+      let startMidX = 0, startMidY = 0;
+      let startPosX = 0, startPosY = 0;
+
+      // Pan state
+      let panStartX = 0, panStartY = 0;
 
       function showBadge() {
         badge.textContent = Math.round(scale * 100) + '%';
@@ -868,7 +882,8 @@
       }
 
       function resetZoom() {
-        scale = 1; lastScale = 1; posX = 0; posY = 0;
+        scale = 1; posX = 0; posY = 0;
+        zoomActive = false;
         zoomLayer.style.transform = '';
         zoomLayer.classList.remove('active');
         zoomLayer.innerHTML = '';
@@ -879,6 +894,7 @@
       function activateZoom() {
         if (!zoomLayer.classList.contains('active')) {
           zoomLayer.classList.add('active');
+          zoomActive = true;
           const img = document.createElement('img');
           img.src = pageSrc(current);
           img.draggable = false;
@@ -894,6 +910,13 @@
         return Math.sqrt(dx * dx + dy * dy);
       }
 
+      function getMid(t) {
+        return {
+          x: (t[0].clientX + t[1].clientX) / 2,
+          y: (t[0].clientY + t[1].clientY) / 2
+        };
+      }
+
       function clampPos() {
         if (scale <= 1) { posX = 0; posY = 0; return; }
         const rect = stage.getBoundingClientRect();
@@ -907,8 +930,14 @@
         if (e.touches.length === 2) {
           e.preventDefault();
           isPinching = true;
+          pinchJustEnded = false;
           startDist = getDist(e.touches);
           startScale = scale;
+          const mid = getMid(e.touches);
+          startMidX = mid.x;
+          startMidY = mid.y;
+          startPosX = posX;
+          startPosY = posY;
           activateZoom();
         } else if (e.touches.length === 1 && scale > 1) {
           e.preventDefault();
@@ -921,7 +950,20 @@
         if (e.touches.length === 2 && isPinching) {
           e.preventDefault();
           const dist = getDist(e.touches);
-          scale = Math.max(1, Math.min(5, startScale * (dist / startDist)));
+          const newScale = Math.max(1, Math.min(5, startScale * (dist / startDist)));
+
+          // Zoom toward pinch midpoint
+          const mid = getMid(e.touches);
+          const rect = stage.getBoundingClientRect();
+          // Focal point relative to stage center
+          const fx = startMidX - rect.left - rect.width / 2;
+          const fy = startMidY - rect.top - rect.height / 2;
+
+          // Adjust position so the focal point stays under fingers
+          posX = startPosX - fx * (newScale - startScale) + (mid.x - startMidX);
+          posY = startPosY - fy * (newScale - startScale) + (mid.y - startMidY);
+          scale = newScale;
+
           clampPos();
           applyTransform();
           showBadge();
@@ -935,10 +977,24 @@
       }, { passive: false });
 
       stage.addEventListener('touchend', (e) => {
-        if (e.touches.length < 2) {
+        if (isPinching && e.touches.length < 2) {
           isPinching = false;
-          lastScale = scale;
+          // Block swipe for a moment after pinch ends
+          pinchJustEnded = true;
+          setTimeout(() => { pinchJustEnded = false; }, 400);
+
+          // If back to 1x after pinch, reset
+          if (scale <= 1.05) {
+            resetZoom();
+            return;
+          }
+          // Prepare for single-finger pan
+          if (e.touches.length === 1) {
+            panStartX = e.touches[0].clientX - posX;
+            panStartY = e.touches[0].clientY - posY;
+          }
         }
+        // All fingers up while zoomed but ~1x => reset
         if (e.touches.length === 0 && scale <= 1.05) {
           resetZoom();
         }
@@ -947,19 +1003,19 @@
       // Double-tap to zoom
       let lastTap = 0;
       stage.addEventListener('touchend', (e) => {
-        if (e.changedTouches.length !== 1) return;
+        if (isPinching || e.changedTouches.length !== 1) return;
         const now = Date.now();
         if (now - lastTap < 300) {
           e.preventDefault();
           if (scale > 1.05) {
             resetZoom();
           } else {
-            scale = 2.5;
             const rect = stage.getBoundingClientRect();
-            const tx = e.changedTouches[0].clientX - rect.left;
-            const ty = e.changedTouches[0].clientY - rect.top;
-            posX = (rect.width / 2 - tx) * (scale - 1);
-            posY = (rect.height / 2 - ty) * (scale - 1);
+            const tx = e.changedTouches[0].clientX - rect.left - rect.width / 2;
+            const ty = e.changedTouches[0].clientY - rect.top - rect.height / 2;
+            scale = 2.5;
+            posX = -tx * (scale - 1);
+            posY = -ty * (scale - 1);
             activateZoom();
             clampPos();
             applyTransform();
